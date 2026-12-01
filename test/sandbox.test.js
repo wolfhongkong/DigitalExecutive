@@ -199,6 +199,42 @@ test('chat prompt describes the executive\'s working relationships', async t => 
   assert.match(prompt, /\(you\) works closely with /);
 });
 
+test('answers weigh views along the reporting chain, weaker further up, without dotted lines or private knowledge', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'reporting-views-'));
+  const store = createStore(directory);
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  const [cfo, cso, counsel, coo, cmo, cpo] = ['chief-financial-officer', 'chief-strategy-officer', 'general-counsel',
+    'chief-operating-officer', 'chief-marketing-officer', 'chief-product-officer'];
+  const link = (fromId, toId, type = 'reports_to') => store.addRelationship({ fromId, toId, type });
+  link(context.executiveId, cfo);
+  link(cfo, cso);
+  link(cso, counsel);
+  link(coo, context.executiveId);
+  link(context.executiveId, cmo, 'dotted_line');
+  link(cpo, context.executiveId, 'works_with');
+  const add = (executiveId, profileId, scope, title) =>
+    store.insertDocument({ executiveId, profileId, mode: 'public', scope, title, content: `${title}: the zorbleflux budget needs a decision.` });
+  add(cfo, 'alex', 'public', 'Manager view');
+  add(cso, 'alex', 'public', 'Skip-level view');
+  add(counsel, 'alex', 'public', 'Third-level view');
+  add(coo, 'alex', 'enriched', 'Report view by Alex');
+  add(coo, 'jordan', 'enriched', 'Report view by Jordan');
+  add(cfo, 'jordan', 'twin', 'Manager private twin view');
+  add(cmo, 'alex', 'public', 'Dotted-line view');
+  add(cpo, 'alex', 'public', 'Peer view');
+  const input = { executiveId: context.executiveId, profileId: 'alex', mode: 'twin' };
+  const views = store.reportingViews(input, 'What about the zorbleflux budget?');
+  assert.deepEqual(views.slice(0, 2).map(view => view.title).sort(), ['Manager view', 'Report view by Alex']);
+  assert.deepEqual(views.slice(2).map(view => view.title), ['Skip-level view', 'Third-level view']);
+  assert.deepEqual(views.map(view => [view.relatedExecutive.relation, view.relatedExecutive.weight]).sort(), [
+    ['direct report', 1], ['manager 3 levels up', 0.25], ["manager's manager", 0.5], ['manager', 1]]);
+  assert.ok(views.every(view => !view.builtin && !view.wiki));
+  assert.deepEqual(store.reportingViews({ ...input, mode: 'public' }, 'zorbleflux budget').map(view => view.title),
+    ['Manager view', 'Skip-level view', 'Third-level view']);
+  const prompt = chatMessages({ executive: store.context(input), question: 'q', history: [], sources: views.map((view, index) => ({ ...view, label: `S${index + 1}` })) });
+  assert.match(prompt.at(-2).content, /REPORTING-LINE VIEW: documented view of [^\n]+ your manager's manager; influence weight 50%; not your own view/);
+});
+
 test('executive deletion cleans identity data, preserves other speakers and shared originals, and supports an empty directory after restart', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'executive-delete-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -475,7 +511,7 @@ test('invalid inputs return explicit errors; static assets load and traversal is
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: 'x'.repeat(1_000_001),
   });
   assert.equal(tooLarge.status, 413);
-  for (const asset of ['/', '/app.js', '/style.css']) {
+  for (const asset of ['/', '/js/main.js', '/style.css']) {
     const response = await fetch(`${base}${asset}`);
     assert.equal(response.status, 200);
     assert.ok(response.headers.get('content-security-policy').includes("default-src 'self'"));

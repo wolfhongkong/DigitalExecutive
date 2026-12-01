@@ -10,10 +10,13 @@ import { extractDocument, ingestDocument, DOCUMENT_LIMITS } from '../lib/documen
 import { createApp } from '../server.js';
 import { wordFixture, slidesFixture, workbookFixture, emailFixture, msgFixture, pdfFixture, openDocumentFixture } from './document-fixtures.js';
 
+// Frontend modules are read as source; dropping `export` lets single functions run in a vm sandbox.
+const frontendSource = async name => (await readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8')).replace(/^export /gm, '');
+
 const imageFixture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 
 test('knowledge titles are automatic and clipboard handling preserves normal text paste and existing text with a picture', async () => {
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = await frontendSource('dom');
   const titleStart = source.indexOf('function knowledgeTitle(content)');
   const titleEnd = source.indexOf('\n}', titleStart) + 2;
   const titleSandbox = {};
@@ -24,8 +27,11 @@ test('knowledge titles are automatic and clipboard handling preserves normal tex
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /id="document-title"/);
   assert.match(html, /<label for="document-content">Paste anything here<\/label>/);
-  const pasteStart = source.indexOf('function pasteKnowledge(event)');
-  const pasteEnd = source.indexOf('const uploadDialog', pasteStart);
+  const upload = await frontendSource('upload');
+  const pasteStart = upload.indexOf('function pasteKnowledge(event)');
+  const pasteEnd = upload.indexOf('\n}', pasteStart) + 2;
+  const listenerStart = upload.indexOf("$('#document-content').addEventListener('paste'");
+  const listenerEnd = upload.indexOf('});', listenerStart) + 3;
   let handler;
   let attachments;
   let prevented = false;
@@ -34,12 +40,12 @@ test('knowledge titles are automatic and clipboard handling preserves normal tex
     setRangeText(value, start, end) { this.value = this.value.slice(0, start) + value + this.value.slice(end); },
   };
   const sandbox = {
-    busy: false, File, selectedFiles: [],
+    app: { busy: false, selectedFiles: [] }, File,
     $: () => field,
     run: action => event => { event.preventDefault(); return action(event); },
     selectFiles: files => { attachments = files; },
   };
-  runInNewContext(source.slice(pasteStart, pasteEnd), sandbox);
+  runInNewContext(upload.slice(pasteStart, pasteEnd) + upload.slice(listenerStart, listenerEnd), sandbox);
   handler({ clipboardData: { files: [], getData: () => 'Normal pasted text' }, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, false);
   handler({ clipboardData: { files: [new File([imageFixture], 'image.png', { type: 'image/png' })], getData: () => '' }, preventDefault: () => { prevented = true; } });
@@ -114,30 +120,30 @@ test('image ingestion rejects invalid images, missing providers, failed requests
 });
 
 test('file selection accepts 500 email files and preserves other batch and per-file limits', async () => {
-  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = app.indexOf('function selectFiles(files) {');
-  const end = app.indexOf('function renderParticipantEditors()', start);
+  const upload = await frontendSource('upload');
+  const start = upload.indexOf('function selectFiles(files) {');
+  const end = upload.indexOf('function renderParticipantEditors()', start);
   assert.ok(start >= 0 && end > start);
   const elements = new Map();
   const sandbox = {
-    state: { documents: { ...DOCUMENT_LIMITS, extensions: ['.eml', '.msg', '.mbox', '.txt'] } },
+    app: { state: { documents: { ...DOCUMENT_LIMITS, extensions: ['.eml', '.msg', '.mbox', '.txt'] } }, selectedFiles: [] },
     $: selector => {
       if (!elements.has(selector)) elements.set(selector, { replaceChildren() {} });
       return elements.get(selector);
     },
     isMediaFile: () => false, isImageFile: () => false, renderSelectedFiles() {}, renderParticipantEditors() {}, updateUploadState() {}, node: () => ({}),
   };
-  runInNewContext(app.slice(start, end), sandbox);
+  runInNewContext(upload.slice(start, end), sandbox);
   const emails = Array.from({ length: 500 }, (_, index) => ({
     name: `email-${index}.${['eml', 'MSG', 'mbox'][index % 3]}`, size: 100,
   }));
   sandbox.selectFiles(emails);
-  assert.equal(sandbox.selectedFiles.length, 500);
+  assert.equal(sandbox.app.selectedFiles.length, 500);
   assert.throws(() => sandbox.selectFiles([...emails, { name: 'extra.eml', size: 100 }]), /at most 500 email files/);
-  assert.equal(sandbox.selectedFiles.length, 500);
+  assert.equal(sandbox.app.selectedFiles.length, 500);
   assert.throws(() => sandbox.selectFiles([...emails.slice(0, 20), { name: 'note.txt', size: 100 }]), /at most 20 files/);
   sandbox.selectFiles([...emails.slice(0, 19), { name: 'note.txt', size: 100 }]);
-  assert.equal(sandbox.selectedFiles.length, 20);
+  assert.equal(sandbox.app.selectedFiles.length, 20);
   assert.throws(() => sandbox.selectFiles([{ name: 'large.eml', size: DOCUMENT_LIMITS.bytes + 1 }]), /25 MB/);
   assert.throws(() => sandbox.selectFiles([{ name: 'empty.eml', size: 0 }]), /must contain data/);
 });

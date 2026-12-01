@@ -50,7 +50,7 @@ cause failures). Each check explains what is wrong and what to do:
 
 | Check | Verifies |
 |---|---|
-| Server | Node.js 24+, and whether `server.js`, `lib/`, `package.json`, built-in knowledge or `.env` changed after the server started (restart needed) |
+| Server | Node.js 24+, and whether `server.js`, `lib/`, `routes/`, `package.json`, built-in knowledge or `.env` changed after the server started (restart needed) |
 | AI provider | Provider, model and Farm settings; source-preview mode without a key; which variable supplied the key (never its value) |
 | Recording transcription, Automatic speaker detection | Whisper versus Gemini mode and whether a transcription endpoint exists |
 | Images and video frames | The vision model in use |
@@ -118,7 +118,7 @@ vary, so use `--repeat` before trusting a small score change.
 
 Every run saves a report to `evals/results/` (git-ignored; it contains answers)
 with the model, judge model and short hashes of the prompt (`lib/chat.js`,
-`lib/soul.js`), retrieval (`lib/store.js`, `lib/embeddings.js`) and built-in knowledge. The next run of the
+`lib/soul.js`), retrieval (`lib/store/retrieval.js`, `lib/store/core.js`, `lib/embeddings.js`) and built-in knowledge. The next run of the
 same mode is compared with it automatically: the score over shared scenarios and
 which scenarios improved or regressed. `npm test` also runs every scenario in
 retrieval-only mode, so retrieval and privacy-scoping regressions fail the normal tests.
@@ -913,6 +913,26 @@ who they work for and with. API: relationships are returned by `GET /api/state`;
 `dotted_line`, `advises`, `works_with`) creates one, and
 `DELETE /api/relationships/<id>` removes it.
 
+**Views along the reporting line.** When an executive answers, retrieval also
+searches the knowledge of its management chain and its direct reports. Only
+**reports to** connections count; dotted-line, advises and works-with
+connections never contribute views. The chain reaches all the way up but
+becomes weaker with distance: the direct manager and direct reports weigh 100%,
+the manager's manager 50%, and each further level half of the level below.
+Retrieval relevance is multiplied by that weight, the direct manager and each
+direct report contribute up to two passages and higher managers one, and at
+most four such passages are added to the answer's sources. Each is marked as
+that person's documented view with its influence weight, and the executive is
+instructed to weigh it accordingly: align with its direct manager, treat higher
+levels as weaker background direction a closer manager's view outweighs, weigh
+its reports' input, attribute and cite views by name, and say where it agrees or
+disagrees.
+Only uploaded documents and curated memories of those executives count, not
+their built-in reference or the company wiki. Visibility is the asking person's
+own: public knowledge plus what they uploaded themselves, never another
+executive's private twin collection. In **Retrieved excerpts** such sources are
+labeled, for example, "view of <name> (manager's manager)".
+
 ### Executive Memory
 
 Each executive now has a curated `memory.md` index separate from `soul.md`.
@@ -1454,6 +1474,13 @@ system. Old assistant answers are not sent back as evidence to the model.
 npm test
 npm run check
 ```
+
+Code layout: `server.js` wires background work (Dreaming, embeddings, chat
+memory) and dispatches requests through the route table in `routes/`.
+`lib/store.js` composes the SQLite store from the domain modules in
+`lib/store/`. The browser UI is a set of ES modules in `public/js/`, started by
+`public/js/main.js`; workspace state shared between them lives in
+`public/js/state.js`.
 
 Tests use temporary databases and mocked provider responses; they do not call
 an external AI service. They cover retrieval scopes, identities, executive

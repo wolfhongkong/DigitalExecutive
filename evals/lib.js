@@ -254,7 +254,7 @@ export async function versions() {
   for (const domain of (await readdir(join(ROOT, knowledge))).sort()) {
     for (const name of (await readdir(join(ROOT, knowledge, domain))).sort()) knowledgeFiles.push(join(knowledge, domain, name));
   }
-  return { prompt: await hash(['lib/chat.js', 'lib/soul.js']), retrieval: await hash(['lib/store.js', 'lib/embeddings.js']),
+  return { prompt: await hash(['lib/chat.js', 'lib/soul.js']), retrieval: await hash(['lib/store/retrieval.js', 'lib/store/core.js', 'lib/embeddings.js']),
     builtinKnowledge: await hash(knowledgeFiles) };
 }
 

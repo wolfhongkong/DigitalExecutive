@@ -88,8 +88,11 @@ test('Dreaming runs batches concurrently up to the limit, merges in source order
   assert.ok(signals.every(signal => signal.aborted));
 });
 
+// Frontend modules are read as source; dropping `export` lets single functions run in a vm sandbox.
+const frontendSource = async name => (await readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8')).replace(/^export /gm, '');
+
 test('Dreaming button renders batch percentage and remaining time beside executive memory', async () => {
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = await frontendSource('dreaming');
   const start = source.indexOf('function dreamingProgress(');
   const end = source.indexOf('async function pollDreaming()', start);
   assert.ok(start >= 0 && end > start);
@@ -99,9 +102,10 @@ test('Dreaming button renders batch percentage and remaining time beside executi
       if (!elements.has(selector)) elements.set(selector, { removeAttribute(name) { delete this[name]; } });
       return elements.get(selector);
     },
-    state: { executives: [{ id: 'alex-executive', name: 'Alex Morgan' }] },
-    busy: false, executiveId: 'alex-executive', dreamingErrors: [],
-    dreamingJobs: [{ executiveId: 'alex-executive', phase: 'organizing', completedBatches: 1, totalBatches: 3 }],
+    app: { state: { executives: [{ id: 'alex-executive', name: 'Alex Morgan' }] },
+      busy: false, executiveId: 'alex-executive',
+      dreamingJobs: [{ executiveId: 'alex-executive', phase: 'organizing', completedBatches: 1, totalBatches: 3 }] },
+    dreamingErrors: [],
   };
   runInNewContext(source.slice(start, end), sandbox);
   sandbox.renderDreamingIndicator();
@@ -114,31 +118,31 @@ test('Dreaming button renders batch percentage and remaining time beside executi
   assert.match(label.textContent, /Estimating time/);
   assert.equal(bar.value, 33);
   assert.equal(elements.get('#dreaming-percent').textContent, '33%');
-  sandbox.dreamingJobs[0].phase = 'queued';
+  sandbox.app.dreamingJobs[0].phase = 'queued';
   sandbox.renderDreamingIndicator();
   assert.match(label.textContent, /pending queued work/);
   assert.equal(bar.value, undefined);
-  sandbox.dreamingJobs[0].phase = 'saving';
-  sandbox.dreamingJobs[0].completedBatches = 3;
+  sandbox.app.dreamingJobs[0].phase = 'saving';
+  sandbox.app.dreamingJobs[0].completedBatches = 3;
   sandbox.renderDreamingIndicator();
   assert.match(label.textContent, /saving memory and soul/);
   assert.equal(bar.value, 99);
-  sandbox.dreamingJobs = [];
-  sandbox.state.dreaming = { enabled: true, status: true };
+  sandbox.app.dreamingJobs = [];
+  sandbox.app.state.dreaming = { enabled: true, status: true };
   sandbox.renderDreamingIndicator();
   assert.equal(indicator.hidden, false);
   assert.equal(elements.get('#dreaming-label').textContent, 'Not dreaming');
   assert.equal(indicator.disabled, false);
   assert.equal(bar.value, 0);
   assert.match(label.textContent, /No information is currently being processed/);
-  sandbox.state.dreaming.enabled = false;
+  sandbox.app.state.dreaming.enabled = false;
   sandbox.renderDreamingIndicator();
   assert.equal(indicator.disabled, true);
   assert.match(label.textContent, /Configure an AI provider/);
-  sandbox.state.dreaming.status = false;
+  sandbox.app.state.dreaming.status = false;
   sandbox.renderDreamingIndicator();
   assert.match(label.textContent, /Restart this server/);
-  sandbox.state.dreaming.status = true;
+  sandbox.app.state.dreaming.status = true;
   sandbox.dreamingErrors = [{ executiveId: 'alex-executive', scope: 'public', error: 'Provider unavailable.' }];
   sandbox.renderDreamingIndicator();
   assert.equal(elements.get('#dreaming-label').textContent, 'Dreaming failed');
@@ -148,7 +152,7 @@ test('Dreaming button renders batch percentage and remaining time beside executi
 });
 
 test('Dreaming time estimates use completed batch durations, account for parallel work and never claim early completion', async () => {
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = await frontendSource('dreaming');
   const start = source.indexOf('function dreamingProgress(');
   const end = source.indexOf('function renderDreamingIndicator()', start);
   const sandbox = {};
@@ -171,9 +175,8 @@ test('Dreaming time estimates use completed batch durations, account for paralle
 });
 
 test('header Dreaming button submits active context, prevents duplicate runs and surfaces failures', async () => {
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = await frontendSource('dreaming');
   const start = source.indexOf('async function triggerDreaming(');
-  const end = source.indexOf("$('#memory-month').addEventListener", start);
   const elements = new Map();
   const calls = [];
   const active = { ...context, mode: 'twin', profileId: 'jordan' };
@@ -185,9 +188,9 @@ test('header Dreaming button submits active context, prevents duplicate runs and
       });
       return elements.get(selector);
     },
-    busy: false, state: { dreaming: { enabled: true } }, dreamingJobs: [],
+    app: { busy: false, state: { dreaming: { enabled: true } }, dreamingJobs: [] },
     context: () => active, run: action => action,
-    setBusy: value => { sandbox.busy = value; },
+    setBusy: value => { sandbox.app.busy = value; },
     api: async (path, method, body) => {
       calls.push({ path, method, body });
       if (fail) throw new Error('Provider unavailable');
@@ -195,7 +198,8 @@ test('header Dreaming button submits active context, prevents duplicate runs and
     },
       dreamingSummary: () => 'Dreaming started in the background.',
   };
-  runInNewContext(source.slice(start, end), sandbox);
+  runInNewContext(source.slice(start), sandbox);
+  sandbox.initDreaming();
   await elements.get('#dreaming-indicator').handler();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, 'executives/alex-executive/dream');
@@ -204,16 +208,16 @@ test('header Dreaming button submits active context, prevents duplicate runs and
   assert.equal(elements.get('#soul-status').textContent, 'Dreaming started in the background.');
   assert.equal(elements.get('#upload-result').textContent, 'Dreaming started in the background.');
   assert.equal(elements.get('#upload-result').hidden, false);
-  assert.equal(sandbox.busy, false);
-  sandbox.dreamingJobs = [{ executiveId: active.executiveId }];
+  assert.equal(sandbox.app.busy, false);
+  sandbox.app.dreamingJobs = [{ executiveId: active.executiveId }];
   await elements.get('#dreaming-indicator').handler();
   assert.equal(calls.length, 1);
-  sandbox.dreamingJobs = [];
+  sandbox.app.dreamingJobs = [];
   fail = true;
   await assert.rejects(elements.get('#dreaming-indicator').handler(), /Provider unavailable/);
   assert.equal(elements.get('#soul-status').textContent, 'Dreaming failed: Provider unavailable');
   assert.equal(elements.get('#upload-result').textContent, 'Dreaming failed: Provider unavailable');
-  assert.equal(sandbox.busy, false);
+  assert.equal(sandbox.app.busy, false);
 });
 
 test('Dreaming status tracks automatic and queued manual runs and clears after success or failure', async t => {
