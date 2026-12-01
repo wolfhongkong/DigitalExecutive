@@ -21,9 +21,20 @@
       <p id="no-chats" class="sidebar-empty">No conversations yet</p>
     </div>
     <div class="sidebar-footer">
-      <label for="login-profile" class="login-label"><i data-lucide="circle-user-round"></i>Logged in as</label>
-      <select id="login-profile" aria-label="Logged in as"></select>
-      <details class="sandbox-note"><summary>Simulated login</summary><p>Choose who you are. Concrete knowledge you upload stays private to you; uploads to your own executive enrich your digital twin. AI-extracted general knowledge is shared with the public persona. There is no password or real access control. Use non-sensitive test data only.</p></details>
+      <div id="simulated-login">
+        <label for="login-profile" class="login-label"><i data-lucide="circle-user-round"></i>Logged in as</label>
+        <select id="login-profile" aria-label="Logged in as"></select>
+        <details class="sandbox-note"><summary>Simulated login</summary><p>Choose who you are. Concrete knowledge you upload stays private to you; uploads to your own executive enrich your digital twin. AI-extracted general knowledge is shared with the public persona. There is no password or real access control. Use non-sensitive test data only.</p></details>
+      </div>
+      <div id="account-box" class="account-box" hidden>
+        <span class="login-label"><i data-lucide="circle-user-round"></i>Signed in as</span>
+        <strong id="account-name" class="account-name"></strong>
+        <span id="account-detail" class="account-detail"></span>
+        <div class="account-actions">
+          <button id="open-users" type="button" hidden><i data-lucide="users"></i>Users</button>
+          <button id="sign-out" type="button"><i data-lucide="log-out"></i>Sign out</button>
+        </div>
+      </div>
       <button id="open-company" class="setup-button" type="button"><span id="company-light" class="status-light" aria-hidden="true"></span><span id="company-label">Company profile</span></button>
       <button id="open-setup" class="setup-button" type="button"><span id="setup-light" class="status-light" aria-hidden="true"></span><span id="setup-label">Setup status</span></button>
     </div>
@@ -32,7 +43,7 @@
   <main>
     <header class="topbar">
       <div class="executive-picker"><button id="toggle-sidebar" class="tool-button" title="Toggle sidebar" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="true"><i data-lucide="panel-left"></i></button><label for="executives" class="sr-only">Select executive</label><select id="executives" aria-label="Select executive"></select><button id="add-executive" class="tool-button" title="Add executive" aria-label="Add executive"><i data-lucide="user-plus"></i></button></div>
-      <div class="topbar-actions"><button id="executive-details" class="manage-executive-button" title="Manage executive" aria-label="Manage executive"><i data-lucide="sliders-horizontal"></i><span>Manage executive</span></button></div>
+      <div class="topbar-actions"><button id="open-org-chart" class="manage-executive-button" title="Org chart: connect executives" aria-label="Org chart"><i data-lucide="network"></i><span>Org chart</span></button><button id="executive-details" class="manage-executive-button" title="Manage executive" aria-label="Manage executive"><i data-lucide="sliders-horizontal"></i><span>Manage executive</span></button></div>
     </header>
     <section class="contextbar">
       <span id="persona-mode" class="persona-mode"></span>
@@ -115,6 +126,35 @@
     </section>
     </div>
   </dialog>
+  <dialog id="org-dialog" aria-labelledby="org-title">
+    <header class="management-header"><div><p class="management-kicker">EXECUTIVE RELATIONSHIPS</p><h2 id="org-title">Org chart</h2><p class="org-intro">Drag one executive onto another to connect them. Select a line to remove it.</p></div><button type="button" class="close tool-button" title="Close org chart" aria-label="Close org chart"><i data-lucide="x"></i></button></header>
+    <div class="management-notices"></div>
+    <div class="org-layout">
+      <div id="org-canvas" class="org-canvas">
+        <svg id="org-chart" role="group" aria-label="Executive relationship chart"></svg>
+        <div id="org-popover" class="org-popover" role="dialog" aria-label="Connection" hidden></div>
+      </div>
+      <aside class="org-panel" aria-label="Connections">
+        <h3>Legend</h3>
+        <ul class="org-legend">
+          <li><svg viewBox="0 0 40 10" aria-hidden="true"><path class="org-edge reports_to" d="M2 5 H38"/></svg>Reports to</li>
+          <li><svg viewBox="0 0 40 10" aria-hidden="true"><path class="org-edge dotted_line" d="M2 5 H38"/></svg>Dotted-line report</li>
+          <li><svg viewBox="0 0 40 10" aria-hidden="true"><path class="org-edge advises" d="M2 5 H38"/></svg>Advises</li>
+          <li><svg viewBox="0 0 40 10" aria-hidden="true"><path class="org-edge works_with" d="M2 5 H38"/></svg>Works closely with</li>
+        </ul>
+        <form id="relationship-form">
+          <h3>Add connection</h3>
+          <label for="relationship-from">Executive</label><select id="relationship-from" required></select>
+          <label for="relationship-type">Relationship</label><select id="relationship-type" required></select>
+          <label for="relationship-to">Other executive</label><select id="relationship-to" required></select>
+          <button class="primary" type="submit">Connect</button>
+        </form>
+        <h3>Connections</h3>
+        <ul id="relationship-list" class="relationship-list"></ul>
+        <p id="no-relationships" class="hint">No connections yet.</p>
+      </aside>
+    </div>
+  </dialog>
   <dialog id="soul-dialog">
     <form id="soul-form">
       <div class="dialog-heading"><h2 id="soul-title">Executive soul</h2><button type="button" class="close" aria-label="Close">&times;</button></div>
@@ -136,9 +176,19 @@
     <p class="hint">Live checks send one tiny request to the AI provider (a negligible charge may apply) and load the Python voice libraries, which can take up to a minute. Regular checks are free and read only local configuration.</p>
     <ul id="setup-checks" class="setup-checks"></ul>
   </dialog>
+  <dialog id="users-dialog" aria-labelledby="users-title">
+    <div class="dialog-heading"><h2 id="users-title">Users</h2><button type="button" class="close" aria-label="Close">&times;</button></div>
+    <p class="users-note">Every new login gets its own person. Link an account to an existing person or executive to let it act as them: it then sees that person's chats and private knowledge, and uploads to their own executive enrich the digital twin.</p>
+    <div class="users-scroll">
+      <table class="users-table">
+        <thead><tr><th scope="col">Account</th><th scope="col">Login</th><th scope="col">Last sign-in</th><th scope="col">Acts as</th></tr></thead>
+        <tbody id="users-list"></tbody>
+      </table>
+    </div>
+  </dialog>
   <dialog id="company-dialog" aria-labelledby="company-title">
     <div class="dialog-heading"><h2 id="company-title">Company profile</h2><button type="button" class="close" aria-label="Close">&times;</button></div>
-    <p class="hint">One profile shared by every executive. It is added to every chat so advice fits your company's stage, figures, priorities and competitors. Everyone using this sandbox can see and edit it; use non-sensitive data.</p>
+    <p class="hint">One profile shared by every executive. It is added to every chat so advice fits your company's stage, figures, priorities and competitors. Only administrators can see and edit it, but executives use it in everyone's chats; use non-sensitive data.</p>
     <section id="company-interview" class="company-section">
       <h3>Interview</h3>
       <p id="company-interview-status" class="hint" role="status"></p>
@@ -160,6 +210,18 @@
         <button id="company-clear" type="button">Clear profile</button>
       </div>
     </form>
+    <section id="company-wiki" class="company-section">
+      <h3>Company wiki</h3>
+      <p class="hint">When a website is saved, Digital Executive reads up to 30 pages of it and an AI compiles them into interlinked wiki pages with source links. Every executive can cite these pages in chats. Refreshing reads the site again and integrates only new or changed pages.</p>
+      <p id="wiki-status" class="wiki-status" role="status"></p>
+      <div class="setup-actions">
+        <button id="wiki-refresh" type="button">Refresh from website</button>
+        <button id="wiki-rebuild" type="button">Rebuild from scratch</button>
+      </div>
+      <ul id="wiki-pages" class="wiki-pages"></ul>
+      <details class="wiki-file"><summary>index.md</summary><pre id="wiki-index"></pre></details>
+      <details class="wiki-file"><summary>log.md</summary><pre id="wiki-log"></pre></details>
+    </section>
   </dialog>
   <dialog id="memory-dialog">
     <div class="dialog-heading"><h2 id="memory-title">Executive memory</h2><button type="button" class="close" aria-label="Close">&times;</button></div>

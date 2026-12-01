@@ -11,7 +11,8 @@ npm install
 npm start
 ```
 
-Open http://127.0.0.1:3000. The server binds to loopback only. Data persists in
+Open http://localhost:3000 and sign in (see **Login and accounts**). The server
+binds to loopback only unless `HOST` is set. Data persists in
 `data/sandbox.sqlite`, including uploaded text and chat source excerpts.
 The first launch creates two test identities and a fictional executive with one
 sample public strategy note. Nine built-in specialist executives (see
@@ -42,7 +43,8 @@ errors are shown explicitly; there is no silent fallback to simulated AI.
 ## Setup status
 
 Click **Setup status** at the bottom of the sidebar to see whether everything is
-configured. The button's light shows the worst result: green (OK), amber (needs
+configured. With login enabled, only administrators see this button and can call
+`/api/setup`. The button's light shows the worst result: green (OK), amber (needs
 attention, the app still works with reduced features) or red (a problem that will
 cause failures). Each check explains what is wrong and what to do:
 
@@ -58,7 +60,8 @@ cause failures). Each check explains what is wrong and what to do:
 | Semantic search | Embeddings endpoint and model, indexed passages, last indexing error; live checks send one tiny embeddings request |
 | Prompt caching | Share of chat prompt tokens the provider served from its cache since the server started (when the provider reports it) |
 | Company profile | Whether the shared company profile is filled in (amber while empty), how many fields, and who saved it last |
-| Dreaming, Conversation memory, Built-in knowledge, Access control | Feature state and the loopback-only sandbox |
+| Dreaming, Conversation memory, Built-in knowledge | Feature state |
+| Access control | Login methods, redirect URIs, HTTPS, Bosch SSO and administrators configured |
 
 These checks are free and only read local configuration. **Run live checks**
 additionally sends one tiny chat request to the provider, which verifies the key,
@@ -156,7 +159,7 @@ as invented.
 
 Executives tailor their advice to the company only if they know it. **Company
 profile** in the sidebar holds one structured profile shared by every executive:
-name, industry, stage and size, offering, customers, business model, revenue or
+name, website, industry, stage and size, offering, customers, business model, revenue or
 ARR, burn and cash, runway, strategic priorities, north-star metric, competitors,
 advantages, constraints and risks, mission, and culture. Every field is optional.
 The sidebar light is amber while the profile is empty, and **Setup status**
@@ -180,9 +183,10 @@ reports how many fields are filled.
   as sources. Newer retrieved sources win when they conflict with it. With
   no matching documents, answers are still labeled **General LLM knowledge**,
   since the profile is not source evidence.
-- **Privacy.** The profile is visible to and editable by everyone using the
-  sandbox, regardless of the simulated login, and is sent to the AI provider with
-  every chat. Do not enter confidential figures.
+- **Privacy.** With login enabled, only administrators see the **Company profile**
+  button and can read or edit it through `/api/company`; with `AUTH=off` everyone
+  can. It is still added to every user's chats and sent to the AI provider with
+  every chat, so executives may repeat its contents. Do not enter confidential figures.
 - **Caching.** It sits in the system message after the fixed rules and before
   anything executive-specific, so it is part of the cached prompt prefix and
   changes the prefix only when you save it.
@@ -194,6 +198,62 @@ fields, interview }`; `PATCH /api/company` with `{ profileId, profile }` saves
 with `{ profileId, messages: [{ role: "user" | "assistant", content }], draftNow }`
 returns `{ question, questionsAsked, questionsLeft }` or `{ draft }` and never
 saves.
+
+### Company wiki
+
+When the profile's **Website** is saved, Digital Executive reads the site and an
+AI compiles it into a company wiki, following Andrej Karpathy's "LLM wiki"
+pattern: instead of only searching raw pages at question time, the LLM maintains
+a persistent, interlinked set of markdown pages that grows with each update.
+
+- **Reading the site.** Up to 30 pages of the same site (also across `www.` and
+  the redirect target of the start page), following links breadth-first. Pages
+  about the company, products, leadership, history, strategy, sustainability,
+  investors, news and careers come first, as do pages in the start URL's language
+  (enter `https://www.example.com/en/` for English). `robots.txt` is respected;
+  files, other sites, scripts, navigation and text repeated on most pages
+  (menus, cookie banners, footers) are skipped. Sites that only render content
+  with JavaScript yield little or no text.
+- **Layers** in `data/company-wiki/`: `raw/` holds immutable text snapshots of
+  every page read (a changed page gets a new file); `wiki/` holds the LLM-written
+  pages: one `overview`, *entity* pages (products, business units, locations,
+  leaders, partners) and *topic* pages (history, strategy, sustainability, ...),
+  at most 60, linked with `[[slug]]` and citing their website pages as links;
+  `index.md` is the catalog of all pages with one-line summaries and all sources;
+  `log.md` is the append-only record of every build, refresh, lint and error.
+  `manifest.json` holds page metadata and source hashes.
+- **Ingest.** For each batch of new or changed pages the AI first reads the index
+  and decides which pages to create or update (at most 12 per batch), then
+  rewrites those pages from their current text plus the new sources. It keeps
+  existing facts, marks changes and contradictions with "Changed:" or
+  "Conflict:", attributes marketing claims to the company, and cites only pages
+  it was given; citations of other URLs are not recorded as sources.
+- **Lint.** After each ingest, links to missing pages are turned into plain text
+  and pages that no other page links to are reported.
+- **Refresh.** **Refresh from website** reads the site again and integrates only
+  pages whose text changed, so the wiki compounds instead of being regenerated.
+  **Rebuild from scratch** deletes it and starts over. Changing the website starts
+  a new wiki; removing it deletes the wiki.
+- **In chats.** Every executive retrieves wiki sections like other sources (at
+  most 3 of the 5 sources per answer, ranked below uploaded evidence of equal
+  relevance), labeled "Company wiki" and dated by compilation. They may support
+  public facts about the company but are marked as AI-compiled website material:
+  uploaded internal documents win on conflicts. Anyone can open a cited wiki page;
+  only administrators see the wiki section of the company profile.
+- **Cost and privacy.** A build makes two AI requests per batch of about 50,000
+  characters of page text (typically 2-6 requests) and sends the public page text
+  to the AI provider. With semantic search on, wiki sections are also embedded.
+- **Network.** The server fetches the site itself, as `DigitalExecutiveWiki/1.0`.
+  Behind a corporate proxy, start Node with `NODE_USE_ENV_PROXY=1` and set
+  `HTTPS_PROXY` (and `NO_PROXY`). Addresses in private networks are refused unless
+  `COMPANY_WIKI_ALLOW_PRIVATE=true`.
+
+API (administrators): `GET /api/company` and `PATCH /api/company` include
+`wiki: { state: "idle" | "crawling" | "compiling" | "ready" | "error", message,
+running, website, pages, sources, updatedAt, checkedAt, lint }`;
+`GET /api/company/wiki` returns `{ status, index, log, pages, raw }`;
+`POST /api/company/wiki` with `{ reset }` refreshes or rebuilds it. Pages are
+documents with IDs `wiki:<slug>` (`GET /api/documents/wiki:<slug>`).
 
 ## Chats and projects
 
@@ -208,10 +268,66 @@ project, or delete it. Deleting a project keeps its conversations in recent chat
 Projects organize conversations only: they do not change document retrieval or
 provide access controls. Chats and projects belong to the person who is logged in.
 
-**Logged in as** in the lower-left corner simulates a login: choose which person
-you are. Every executive is also a person you can log in as; creating an executive
-creates that person. There is no password or real access control yet.
+The lower-left corner shows who is signed in (see **Login and accounts**). Every
+executive is also a person; creating an executive creates that person. With
+`AUTH=off`, **Logged in as** instead simulates a login: choose which person you are.
 Existing message histories are automatically preserved as saved conversations.
+
+## Login and accounts
+
+Login is required by default. The login page at `/login` offers every configured
+provider plus email and password:
+
+| Provider | Settings | Notes |
+|---|---|---|
+| **Bosch SSO** | `BOSCH_TENANT_ID`, `BOSCH_CLIENT_ID`, `BOSCH_CLIENT_SECRET` | Microsoft Entra ID, Bosch tenant only (OpenID Connect with PKCE) |
+| Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | |
+| Microsoft | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, optional `MICROSOFT_TENANT` (default `common`) | Personal and work/school accounts of any tenant |
+| Apple | `APPLE_CLIENT_ID` (Services ID), `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY_FILE` | Requires HTTPS on a registered domain |
+| Facebook | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | |
+| Email and password | on unless `AUTH_PASSWORD=off` | scrypt-hashed; 10 failed attempts lock an email for 15 minutes |
+
+A provider appears only when its client ID is set; incomplete settings stop the
+server with an explanation. In each provider's console register the redirect URI
+`<PUBLIC_URL>/auth/callback/<provider>`, for example
+`https://digital-executive.example.bosch.com/auth/callback/bosch`. **Setup status**
+lists the exact redirect URIs.
+
+**Running on an internal server.** Set `HOST=0.0.0.0`, `PUBLIC_URL` to the HTTPS
+address employees open, and either `TLS_CERT_FILE`/`TLS_KEY_FILE` or an HTTPS
+reverse proxy that forwards the original `Host` header. Users must open the app
+through `PUBLIC_URL`. Except for `localhost`, every provider requires HTTPS
+redirect URIs, and session cookies are marked `Secure` only with an `https://`
+`PUBLIC_URL`. `AUTH=off` is refused unless the server binds to loopback.
+
+**Registering Bosch SSO.** Request an Entra ID app registration in the Bosch
+tenant through Bosch IT (the IdM / Azure app registration process), with:
+a *Web* platform redirect URI `<PUBLIC_URL>/auth/callback/bosch`; supported
+account types *single tenant*; delegated Microsoft Graph permissions `openid`,
+`profile` and `email` (no admin consent needed beyond the standard sign-in); and
+a client secret. Put the directory (tenant) ID, application (client) ID and secret
+into `.env`. To restrict access to certain employees, ask for *assignment required*
+on the enterprise application and assign the allowed users or groups.
+
+**Accounts and people.** Each first login creates an account and a new person
+named after the login. Logging in again with the same provider reuses it; logins
+through different providers are separate accounts. Administrators, whose
+*verified* email (Bosch SSO, or Google/Apple with a verified address) appears in
+`ADMIN_EMAILS`, see a **Users** button: there they can let an account act as any
+existing person or executive. The account then sees that person's chats and
+private knowledge and owns that executive's digital twin. The server always takes
+the acting person from the session; a `profileId` sent by the browser is ignored.
+Sessions last `SESSION_DAYS` (default 14) and end with **Sign out**.
+
+Email and password sign-up is open and does not verify the address (no outgoing
+mail is configured), so password accounts never count as administrators.
+
+API: `GET /auth/providers`, `GET /auth/login/<provider>`,
+`GET|POST /auth/callback/<provider>`, `POST /auth/password/register`
+`{ name, email, password }`, `POST /auth/password/login` `{ email, password }`,
+`POST /auth/logout`. Without a session every `/api/*` request returns 401.
+`GET /api/admin/accounts` and `PATCH /api/admin/accounts/<id>` `{ personId }` require
+an administrator. State-changing requests from another origin are rejected.
 
 Answers stream in: the reply appears word by word as the model writes it, and its
 source links and excerpts are added once it is complete. Only completed answers are
@@ -770,6 +886,33 @@ Deletion is blocked while file/recording processing is active.
 unchanged. `DELETE /api/executives/<id>` performs deletion. These endpoints share
 the sandbox's lack of authentication, so do not expose the app publicly.
 
+### Org chart: executive relationships
+
+**Org chart** in the top bar shows how executives relate to each other as a
+graph. Drag one executive's card onto another and pick the relationship from
+the menu:
+
+| Relationship | Drawn as |
+| --- | --- |
+| reports to | solid line; builds the org chart hierarchy |
+| has a dotted-line report to | blue dotted arrow |
+| advises | purple dashed arrow |
+| works closely with | green line (works in both directions) |
+
+Cards are laid out automatically: reporting lines form trees, and executives
+without a manager or direct reports appear under **Not in a reporting line**.
+Click a line (or a trash icon in the **Connections** list) to remove a
+connection. Without a mouse, press Enter on one card and then on another, or use
+the **Add connection** form. An executive has at most one direct manager, and
+reporting loops are rejected. Deleting an executive removes its connections.
+
+Relationships are added to the executive's profile in every chat (for example
+"CFO (Chief Financial Officer) reports to Alex Morgan (you)"), so executives know
+who they work for and with. API: relationships are returned by `GET /api/state`;
+`POST /api/relationships` with `fromId`, `toId` and `type` (`reports_to`,
+`dotted_line`, `advises`, `works_with`) creates one, and
+`DELETE /api/relationships/<id>` removes it.
+
 ### Executive Memory
 
 Each executive now has a curated `memory.md` index separate from `soul.md`.
@@ -1293,10 +1436,10 @@ system. Old assistant answers are not sent back as evidence to the model.
 
 ## Important limitations
 
-- **No authentication, access control, encryption-at-rest, or production hardening.**
-  Identity switching and collection filtering are demonstrations, not security.
-  Anyone with access to the app can browse identities, access twin data, and
-  mutate shared data. Keep it local; use only synthetic/non-sensitive content.
+- **Login identifies people, but per-resource authorization is incomplete.**
+  Signed-in users can still manage every executive and open or delete a
+  document whose ID they know, and there is no encryption at rest or other
+  production hardening. Use only synthetic/non-sensitive content.
 - Not intended for deployment, real private emails, or executive impersonation.
   An answer is not an executive decision, approval, or authorization.
 - Document instructions are treated as untrusted evidence in the model prompt.

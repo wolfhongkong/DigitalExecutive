@@ -162,6 +162,43 @@ test('executive PATCH and DELETE APIs persist edits, reject invalid fields, and 
   assert.equal((await request('state')).body.executives[0].id, recreated.body.id);
 });
 
+test('executive relationships connect executives, reject invalid links, and disappear with a deleted executive', async t => {
+  const { request } = await fixture(t);
+  const link = body => request('relationships', 'POST', body);
+  const [cfo, coo, cpo] = ['chief-financial-officer', 'chief-operating-officer', 'chief-product-officer'];
+  const reports = await link({ fromId: cfo, toId: context.executiveId, type: 'reports_to' });
+  assert.equal(reports.status, 200);
+  assert.equal((await link({ fromId: coo, toId: context.executiveId, type: 'reports_to' })).status, 200);
+  assert.equal((await link({ fromId: cfo, toId: coo, type: 'works_with' })).status, 200);
+  assert.equal((await link({ fromId: coo, toId: cfo, type: 'works_with' })).status, 409, 'symmetric duplicate');
+  assert.equal((await link({ fromId: cfo, toId: cpo, type: 'reports_to' })).status, 409, 'second direct manager');
+  assert.equal((await link({ fromId: context.executiveId, toId: cfo, type: 'reports_to' })).status, 409, 'reporting loop');
+  assert.equal((await link({ fromId: cfo, toId: cfo, type: 'advises' })).status, 400);
+  assert.equal((await link({ fromId: cfo, toId: coo, type: 'friends' })).status, 400);
+  assert.equal((await link({ fromId: cfo, toId: 'missing', type: 'advises' })).status, 404);
+  assert.equal((await request('state')).body.relationships.length, 3);
+  assert.equal((await request(`relationships/${reports.body.id}`, 'DELETE')).status, 200);
+  assert.equal((await request(`relationships/${reports.body.id}`, 'DELETE')).status, 404);
+  assert.equal((await request(`executives/${coo}`, 'DELETE')).status, 200);
+  assert.deepEqual((await request('state')).body.relationships, []);
+});
+
+test('chat prompt describes the executive\'s working relationships', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'relationships-'));
+  const store = createStore(directory);
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  store.addRelationship({ fromId: 'chief-financial-officer', toId: context.executiveId, type: 'reports_to' });
+  store.addRelationship({ fromId: context.executiveId, toId: 'general-counsel', type: 'works_with' });
+  const executive = store.context(context);
+  const lines = store.relationshipSummary(executive.id);
+  const cfo = store.context({ ...context, executiveId: 'chief-financial-officer' });
+  assert.equal(lines.length, 2);
+  assert.ok(lines.includes(`${cfo.name} (${cfo.role}) reports to ${executive.name} (you).`));
+  const prompt = chatMessages({ executive: { ...executive, relationships: lines }, question: 'q', history: [], sources: [] })[0].content;
+  assert.match(prompt, /Working relationships with other executives[^]*- [^\n]+ reports to [^\n]+ \(you\)\./);
+  assert.match(prompt, /\(you\) works closely with /);
+});
+
 test('executive deletion cleans identity data, preserves other speakers and shared originals, and supports an empty directory after restart', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'executive-delete-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

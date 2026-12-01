@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { readFile, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -20,6 +21,8 @@ import { extractGeneralKnowledge } from './lib/general-knowledge.js';
 import { extractChatMemories, chatMemoryEnabled, rememberableEngine, CHAT_MEMORY_KINDS, CHAT_MEMORY_PROMPT_LIMIT } from './lib/chat-memory.js';
 import { setupStatus } from './lib/setup-status.js';
 import { embedTexts, semanticSearchConfig } from './lib/embeddings.js';
+import { authConfig, createAuth } from './lib/auth.js';
+import { createWikiBuilder } from './lib/company-wiki.js';
 import { COMPANY_FIELDS, INTERVIEW_QUESTION_LIMIT, filledCompanyFields, interviewCompany } from './lib/company-profile.js';
 
 const publicDirectory = fileURLToPath(new URL('./public/', import.meta.url));
@@ -39,12 +42,30 @@ export function createApp({
   chatMemorizer = extractChatMemories,
   semanticSearch = semanticSearchConfig(provider, apiKey),
   setupOptions = {},
+  // Authentication is opt-in here so tests and evals keep the simulated login; server startup enables it.
+  auth = { enabled: false, providers: [], errors: [] },
+  authFetcher = fetch,
+  tls,
+  // Website reading for the company wiki; injectable for tests.
+  webFetcher = fetch,
+  resolveHost,
 } = {}) {
   const startedAt = Date.now();
   const store = createStore(directory, { voiceIdentityThreshold: fingerprints.identityThreshold });
   const embedding = { indexing: false, rerun: false, lastError: '', run: Promise.resolve() };
   // Prompt-cache statistics since server start, as reported by the provider.
   const promptCache = { answers: 0, reported: 0, promptTokens: 0, cachedTokens: 0 };
+  const authentication = auth.enabled ? createAuth({ config: auth, accounts: store.accounts, fetcher: authFetcher }) : null;
+  const companyWiki = createWikiBuilder({ directory, ai: { apiKey, model, provider, fetcher }, webFetcher,
+    ...(resolveHost ? { resolveHost } : {}), onChange: () => { store.reloadCompanyWiki(); refreshEmbeddings(); } });
+  // A changed website starts a new wiki; a removed website deletes it.
+  function syncCompanyWiki(before, after) {
+    if (before === after) return null;
+    if (before || companyWiki.status().pages) companyWiki.clear();
+    if (!after) return null;
+    try { companyWiki.start({ website: after, reset: true }); return null; }
+    catch (error) { if (error instanceof InputError) return error.message; throw error; }
+  }
   const embed = texts => embedTexts(texts, { config: semanticSearch, provider, apiKey, fetcher });
   if (semanticSearch.model) store.pruneEmbeddings(semanticSearch.model);
   // Indexes every retrievable passage in the background and drops vectors of deleted content.
@@ -196,13 +217,25 @@ export function createApp({
     dream(input);
     return { status: 'queued', executiveId: input.executiveId, scope: input.mode };
   }
-  const server = createServer(async (request, response) => {
+  const server = (tls ? createHttpsServer.bind(null, tls) : createServer)(async (request, response) => {
     let progressStream = false;
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'");
     try {
       const url = new URL(request.url, 'http://localhost');
+      const account = authentication?.session(request) || null;
+      if (authentication) {
+        // Apple's login callback is a cross-site form POST, protected by its state cookie instead.
+        if (!['GET', 'HEAD'].includes(request.method) && !url.pathname.startsWith('/auth/callback/') && !authentication.sameOrigin(request)) {
+          throw new InputError('Cross-site request rejected.', 403);
+        }
+        if (url.pathname.startsWith('/auth/')) {
+          await authentication.handle(request, response, url);
+          return;
+        }
+        if (url.pathname.startsWith('/api/') && !account) throw new InputError('Sign in required.', 401);
+      }
       if (url.pathname.startsWith('/api/')) {
         const isVideo = request.method === 'POST' && ['/api/videos', '/api/media'].includes(url.pathname);
         const isDocument = request.method === 'POST' && url.pathname === '/api/files';
@@ -210,6 +243,13 @@ export function createApp({
         if (isVideo && request.headers['x-participants']) {
           try { input.participants = decodeURIComponent(request.headers['x-participants']); }
           catch { throw new InputError('Invalid participant header encoding.'); }
+        }
+        // With real login, the acting person always comes from the session, never from the request.
+        if (account) input.profileId = account.profileId;
+        if (url.pathname.startsWith('/api/admin/') && !account?.isAdmin) throw new InputError('Administrator access required.', 403);
+        // Setup status and the company profile editor are admin-only; chats still use the saved profile.
+        if (account && !account.isAdmin && (url.pathname === '/api/setup' || url.pathname.startsWith('/api/company'))) {
+          throw new InputError('Administrator access required.', 403);
         }
         let result;
         if (isDocument || isVideo || (request.method === 'POST' && url.pathname === '/api/documents')) {
@@ -228,9 +268,11 @@ export function createApp({
         const sampleRoute = url.pathname.match(/^\/api\/documents\/([^/]+)\/voice-sample$/);
         const conversationRoute = url.pathname.match(/^\/api\/conversations\/([^/]+)$/);
         const projectRoute = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
+        const adminAccountRoute = url.pathname.match(/^\/api\/admin\/accounts\/([^/]+)$/);
+        const relationshipRoute = url.pathname.match(/^\/api\/relationships\/([^/]+)$/);
         if (request.method === 'GET' && url.pathname === '/api/state') {
           result = {
-            ...store.state(), aiConfigured: Boolean(apiKey) && !provider.configurationError, model: apiKey ? model : null,
+            ...store.state(), auth: { enabled: Boolean(authentication), account }, aiConfigured: Boolean(apiKey) && !provider.configurationError, model: apiKey ? model : null,
             executiveManagement: true,
             providerName: provider.name, configurationError: provider.configurationError,
             video: { enabled: Boolean(apiKey) && !provider.configurationError && Boolean(provider.transcriptionMode === 'gemini' ? provider.chatUrl : provider.transcriptionUrl), ...VIDEO_LIMITS },
@@ -258,6 +300,7 @@ export function createApp({
               pending: semanticSearch.enabled ? store.missingEmbeddings(semanticSearch.model).length : 0 },
             promptCache: { ...promptCache },
             company: { ...store.companyProfile(), filled: filledCompanyFields(store.companyProfile().profile), total: COMPANY_FIELDS.length },
+            auth: { ...auth, accounts: authentication ? store.accounts.list().length : 0 },
             builtinDocuments: store.builtinCatalog().reduce((sum, domain) => sum + domain.documents.length, 0), ...setupOptions });
         } else if (isDocument) {
           store.context({ ...input, mode: 'public' });
@@ -403,7 +446,13 @@ export function createApp({
         } else if (chatMemoryRoute && request.method === 'DELETE' && chatMemoryRoute[2]) {
           result = store.deleteChatMemory({ executiveId: decodeURIComponent(chatMemoryRoute[1]), profileId: input.profileId, mode: input.mode },
             decodeURIComponent(chatMemoryRoute[2]));
+        } else if (url.pathname === '/api/admin/accounts' && request.method === 'GET') {
+          result = store.accounts.list().map(item => ({ ...authentication.publicAccount(item), createdAt: item.createdAt, lastLoginAt: item.lastLoginAt,
+            identities: item.identities.map(({ provider, email }) => ({ provider, email })) }));
+        } else if (adminAccountRoute && request.method === 'PATCH') {
+          result = authentication.publicAccount(store.accounts.link(decodeURIComponent(adminAccountRoute[1]), input.personId));
         } else if (request.method === 'POST' && url.pathname === '/api/profiles') {
+          if (account && !account.isAdmin) throw new InputError('Administrator access required.', 403);
           result = store.addProfile(input.name);
         } else if (request.method === 'POST' && url.pathname === '/api/executives') {
           result = store.addExecutive(input);
@@ -412,6 +461,10 @@ export function createApp({
         } else if (executiveRoute && request.method === 'DELETE') {
           if (videoBusy || documentBusy || frameBusy || sampleBusy || dreamQueues.has(decodeURIComponent(executiveRoute[1]))) throw new InputError('Wait for the current file, recording or Dreaming operation to finish before deleting this executive.', 409);
           result = store.deleteExecutive(decodeURIComponent(executiveRoute[1]));
+        } else if (request.method === 'POST' && url.pathname === '/api/relationships') {
+          result = store.addRelationship(input);
+        } else if (relationshipRoute && request.method === 'DELETE') {
+          result = store.deleteRelationship(decodeURIComponent(relationshipRoute[1]));
         } else if (request.method === 'GET' && url.pathname === '/api/documents') {
           result = store.visibleDocuments(input);
         } else if (request.method === 'POST' && url.pathname === '/api/documents') {
@@ -470,17 +523,24 @@ export function createApp({
           result = store.history(input);
         } else if (url.pathname === '/api/company' && request.method === 'GET') {
           result = { ...store.companyProfile(), fields: COMPANY_FIELDS,
-            interview: { enabled: Boolean(apiKey) && !provider.configurationError, questionLimit: INTERVIEW_QUESTION_LIMIT } };
-        } else if (url.pathname === '/api/company' && request.method === 'PATCH') {
-          result = store.saveCompanyProfile(input.profileId, input.profile);
-        } else if (url.pathname === '/api/company' && request.method === 'DELETE') {
-          result = store.saveCompanyProfile(input.profileId, {});
+            interview: { enabled: Boolean(apiKey) && !provider.configurationError, questionLimit: INTERVIEW_QUESTION_LIMIT },
+            wiki: companyWiki.status() };
+        } else if (url.pathname === '/api/company' && ['PATCH', 'DELETE'].includes(request.method)) {
+          const before = store.companyProfile().profile.website;
+          const saved = store.saveCompanyProfile(input.profileId, request.method === 'PATCH' ? input.profile : {});
+          const wikiError = syncCompanyWiki(before, saved.profile.website);
+          result = { ...saved, wiki: { ...companyWiki.status(), ...(wikiError ? { state: 'error', message: wikiError } : {}) } };
+        } else if (url.pathname === '/api/company/wiki' && request.method === 'GET') {
+          result = { status: companyWiki.status(), ...companyWiki.files() };
+        } else if (url.pathname === '/api/company/wiki' && request.method === 'POST') {
+          result = companyWiki.start({ website: store.companyProfile().profile.website, reset: input.reset === true });
         } else if (url.pathname === '/api/company/interview' && request.method === 'POST') {
           store.requireProfile(input.profileId);
           result = await interviewCompany({ messages: input.messages, draftNow: input.draftNow === true,
             current: store.companyProfile().profile, apiKey, model, provider, fetcher });
         } else if (request.method === 'POST' && url.pathname === '/api/chat') {
-          const executive = store.context(input);
+          const executive = { ...store.context(input) };
+          executive.relationships = store.relationshipSummary(executive.id);
           const question = text(input.question, 'Question', 4000);
           const sources = store.retrieve(input, question, await semanticQuery(input, question));
           // Streaming switches to NDJSON only with the first text, so earlier failures keep their HTTP status.
@@ -533,9 +593,17 @@ export function createApp({
         return;
       }
       if (request.method !== 'GET') throw new InputError('Method not allowed.', 405);
+      const loginPage = ['/login', '/login.js'].includes(url.pathname);
+      if (authentication && (url.pathname === '/' ? !account : url.pathname === '/login' && account) || !authentication && loginPage) {
+        response.writeHead(302, { Location: url.pathname === '/' && authentication ? '/login' : '/' });
+        response.end();
+        return;
+      }
       const assets = {
         '/': ['index.html', 'text/html; charset=utf-8'],
         '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+        '/login': ['login.html', 'text/html; charset=utf-8'],
+        '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
         '/icons.js': ['../node_modules/lucide/dist/umd/lucide.js', 'text/javascript; charset=utf-8'],
         '/style.css': ['style.css', 'text/css; charset=utf-8'],
       };
@@ -556,7 +624,9 @@ export function createApp({
     }
   });
   server.on('close', () => { embedding.closed = true; store.close(); });
+  server.authentication = auth;
   server.refreshEmbeddings = refreshEmbeddings;
+  server.companyWiki = companyWiki;
   return server;
 }
 
@@ -582,10 +652,24 @@ async function readJson(request) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
-  const server = createApp();
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`Executive sandbox: http://127.0.0.1:${server.address().port}`);
-    console.log('No access controls. Use only non-sensitive test data.');
+  const host = process.env.HOST || '127.0.0.1';
+  const auth = authConfig();
+  if (auth.errors.length) {
+    console.error(`Login configuration error:\n- ${auth.errors.join('\n- ')}`);
+    process.exit(1);
+  }
+  if (!auth.enabled && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+    console.error('AUTH=off is only allowed when HOST is 127.0.0.1 or localhost.');
+    process.exit(1);
+  }
+  const tls = process.env.TLS_CERT_FILE || process.env.TLS_KEY_FILE
+    ? { cert: readFileSync(process.env.TLS_CERT_FILE), key: readFileSync(process.env.TLS_KEY_FILE) } : undefined;
+  const server = createApp({ auth, tls });
+  server.listen(port, host, () => {
+    console.log(`Executive sandbox: ${tls ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${server.address().port}`);
+    console.log(auth.enabled
+      ? `Login required (${[...auth.providers.map(item => item.label), ...(auth.password ? ['email and password'] : [])].join(', ') || 'no login method configured'}); public URL ${auth.publicUrl}.`
+      : 'Simulated login (AUTH=off): no access controls. Use only non-sensitive test data.');
     const provider = providerConfig();
     console.log(provider.configurationError || (provider.apiKey ? `AI provider: ${provider.name}; retrieved text is sent to this provider.` : 'Source preview mode. Configure the AI provider in .env to enable AI answers.'));
     server.refreshEmbeddings();

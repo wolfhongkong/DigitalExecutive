@@ -87,7 +87,7 @@ test('the company API saves, shares, clears and reports the profile, and chat se
   assert.deepEqual(saved.profile, PROFILE);
   assert.equal(saved.updatedByName, 'Jordan Lee');
   assert.equal((await call('state')).body.company.filled, 4);
-  assert.match((await setupCheck()).summary, /^4 of 16 fields filled/);
+  assert.match((await setupCheck()).summary, /^4 of 17 fields filled/);
   // Every executive and persona mode receives the same profile.
   for (const scope of [{ executiveId: 'alex-executive', profileId: 'alex', mode: 'public' },
     { executiveId: 'chief-financial-officer', profileId: 'jordan', mode: 'enriched' }]) {
