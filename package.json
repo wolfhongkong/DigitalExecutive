@@ -12,7 +12,7 @@
     "test": "VOICE_FINGERPRINTS=off CHAT_MEMORY=off SEMANTIC_SEARCH=off node --test",
     "eval": "node --env-file-if-exists=.env evals/run.js",
     "eval:retrieval": "node evals/run.js --retrieval-only",
-    "check": "for file in server.js lib/*.js lib/store/*.js routes/*.js evals/*.js public/*.js public/js/*.js; do node --check \"$file\" || exit 1; done"
+    "check": "for file in server.js lib/*.js lib/jobs/*.js lib/store/*.js routes/*.js evals/*.js public/*.js public/js/*.js; do node --check \"$file\" || exit 1; done"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",

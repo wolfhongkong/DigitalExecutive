@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../server.js';
 import { createStore } from '../lib/store.js';
-import { providerHeaders } from '../lib/provider.js';
+import { chatCompletion, parseJsonReply } from '../lib/provider.js';
 import { voiceFingerprintConfig } from '../lib/voice-fingerprints.js';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -157,10 +157,10 @@ export async function judgeAnswer(scenario, executive, answer, { provider, apiKe
   const criteria = scenario.judge || [];
   if (!criteria.length) return [];
   const asker = scenario.ask.as;
-  const response = await fetcher(provider.chatUrl || 'https://api.openai.com/v1/chat/completions', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
-    headers: { ...providerHeaders(apiKey, provider), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const choice = await chatCompletion({
+    apiKey, provider, fetcher, timeout: 120_000,
+    httpError: status => `Judge returned HTTP ${status}.`,
+    body: {
       model, max_completion_tokens: 4000, response_format: { type: 'json_object' },
       messages: [{
         role: 'system',
@@ -183,13 +183,10 @@ Return JSON {"results":[{"criterion":1,"pass":true,"reason":"one short sentence"
           criteria: criteria.map((criterion, index) => ({ criterion: index + 1, text: criterion })),
         }),
       }],
-    }),
+    },
   });
-  if (!response.ok) throw new Error(`Judge returned HTTP ${response.status}.`);
-  const raw = (await response.json()).choices?.[0]?.message?.content;
-  let parsed;
-  try { parsed = JSON.parse(String(raw).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
-  catch { throw new Error('Judge returned invalid JSON.'); }
+  const parsed = parseJsonReply(choice?.message?.content);
+  if (parsed === null) throw new Error('Judge returned invalid JSON.');
   const results = parsed?.results;
   if (!Array.isArray(results) || results.length !== criteria.length || results.some(item => typeof item?.pass !== 'boolean')) {
     throw new Error(`Judge must return ${criteria.length} result(s) with boolean "pass" values.`);

@@ -1475,8 +1475,9 @@ npm test
 npm run check
 ```
 
-Code layout: `server.js` wires background work (Dreaming, embeddings, chat
-memory) and dispatches requests through the route table in `routes/`.
+Code layout: `server.js` wires the background jobs in `lib/jobs/` (Dreaming,
+embeddings, chat memory) and dispatches requests through the route table in
+`routes/`. Calls to the AI provider go through the helpers in `lib/provider.js`.
 `lib/store.js` composes the SQLite store from the domain modules in
 `lib/store/`. The browser UI is a set of ES modules in `public/js/`, started by
 `public/js/main.js`; workspace state shared between them lives in

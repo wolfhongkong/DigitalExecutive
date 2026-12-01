@@ -5,17 +5,20 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { createStore, InputError } from './lib/store.js';
-import { createKeyedQueue, createLocks } from './lib/concurrency.js';
+import { createLocks } from './lib/concurrency.js';
 import { createRouter, HANDLED, ndjsonStream, readJson } from './lib/http.js';
 import { isMediaFile } from './lib/media.js';
 import { providerConfig } from './lib/provider.js';
 import { fingerprintRecording, voiceFingerprintConfig } from './lib/voice-fingerprints.js';
-import { dreamDocuments, dreamingConcurrency } from './lib/dreaming.js';
+import { dreamingConcurrency } from './lib/dreaming.js';
 import { extractGeneralKnowledge } from './lib/general-knowledge.js';
 import { extractChatMemories, chatMemoryEnabled } from './lib/chat-memory.js';
-import { embedTexts, semanticSearchConfig } from './lib/embeddings.js';
+import { semanticSearchConfig } from './lib/embeddings.js';
 import { authConfig, createAuth } from './lib/auth.js';
 import { createWikiBuilder } from './lib/company-wiki.js';
+import { createEmbeddingIndex } from './lib/jobs/embedding-index.js';
+import { createDreamingJobs } from './lib/jobs/dreaming-jobs.js';
+import { createChatMemoryJobs } from './lib/jobs/chat-memory-jobs.js';
 import { systemRoutes, assertAccess } from './routes/system.js';
 import { documentRoutes } from './routes/documents.js';
 import { recordingRoutes } from './routes/recordings.js';
@@ -52,7 +55,8 @@ export function createApp({
   const ai = { apiKey, model, provider, fetcher };
   const aiReady = () => Boolean(apiKey) && !provider.configurationError;
   const store = createStore(directory, { voiceIdentityThreshold: fingerprints.identityThreshold });
-  const embedding = { indexing: false, rerun: false, lastError: '', run: Promise.resolve() };
+  const embeddings = createEmbeddingIndex({ store, semanticSearch, provider, apiKey, fetcher });
+  const refreshEmbeddings = embeddings.refresh;
   // Prompt-cache statistics since server start, as reported by the provider.
   const promptCache = { answers: 0, reported: 0, promptTokens: 0, cachedTokens: 0 };
   const authentication = auth.enabled ? createAuth({ config: auth, accounts: store.accounts, fetcher: authFetcher }) : null;
@@ -65,50 +69,6 @@ export function createApp({
     if (!after) return null;
     try { companyWiki.start({ website: after, reset: true }); return null; }
     catch (error) { if (error instanceof InputError) return error.message; throw error; }
-  }
-  const embed = texts => embedTexts(texts, { config: semanticSearch, provider, apiKey, fetcher });
-  if (semanticSearch.model) store.pruneEmbeddings(semanticSearch.model);
-  // Indexes every retrievable passage in the background and drops vectors of deleted content.
-  function refreshEmbeddings() {
-    if (!semanticSearch.model || embedding.closed) return embedding.run;
-    if (!semanticSearch.enabled) { store.pruneEmbeddings(semanticSearch.model); return embedding.run; }
-    if (embedding.indexing) { embedding.rerun = true; return embedding.run; }
-    embedding.indexing = true;
-    embedding.run = (async () => {
-      do {
-        embedding.rerun = false;
-        try {
-          store.pruneEmbeddings(semanticSearch.model);
-          const missing = store.missingEmbeddings(semanticSearch.model);
-          if (missing.length) {
-            const vectors = await embed(missing);
-            if (embedding.closed) break;
-            store.saveEmbeddings(semanticSearch.model, missing.map((content, index) => ({ content, vector: vectors[index] })));
-          }
-          embedding.lastError = '';
-        } catch (error) {
-          console.error('Semantic search indexing failed:', error);
-          embedding.lastError = error.message;
-        }
-      } while (embedding.rerun);
-      embedding.indexing = false;
-    })();
-    return embedding.run;
-  }
-  // Embeds the question and any not-yet-indexed visible passages; on failure retrieval falls back to keywords.
-  async function semanticQuery(input, question, related = []) {
-    if (!semanticSearch.enabled) return null;
-    try {
-      const missing = [...new Set([input, ...related].flatMap(item => store.missingEmbeddings(semanticSearch.model, item)))];
-      const [vector, ...vectors] = await embed([question, ...missing]);
-      store.saveEmbeddings(semanticSearch.model, missing.map((content, index) => ({ content, vector: vectors[index] })));
-      embedding.lastError = '';
-      return { model: semanticSearch.model, vector, minSimilarity: semanticSearch.minSimilarity };
-    } catch (error) {
-      console.error('Semantic search failed; using keyword search for this question:', error);
-      embedding.lastError = error.message;
-      return null;
-    }
   }
   // 'recording' covers every analysis of an uploaded audio/video file; the others guard single ffmpeg or extraction jobs.
   const locks = createLocks();
@@ -127,107 +87,20 @@ export function createApp({
       }
     });
   }
-  // Dreaming and general-knowledge extraction share one queue per executive.
-  const executiveQueue = createKeyedQueue();
-  const dreamJobs = new Set();
-  const dreamErrors = new Map();
-  function dream(input) {
-    const job = { executiveId: input.executiveId, phase: 'queued', completedBatches: 0, totalBatches: 0 };
-    dreamJobs.add(job);
-    return executiveQueue.enqueue(input.executiveId, async () => {
-      dreamErrors.delete(input.executiveId);
-      const snapshot = store.dreamingSnapshot(input);
-      if (!snapshot.documents.length) return { status: 'no-sources', executiveId: input.executiveId, scope: input.mode,
-        documents: 0, memories: 0, traits: 0, sourceMonths: 0 };
-      job.startedAt = Date.now();
-      job.lastBatchAt = job.startedAt;
-      const findings = await dreamDocuments({ ...snapshot, ...ai, concurrency: dreamConcurrency,
-        onProgress: progress => {
-          if (progress.completedBatches > job.completedBatches) job.lastBatchAt = Date.now();
-          Object.assign(job, progress);
-        } });
-      job.phase = 'saving';
-      return store.saveDream(snapshot, findings);
-    }, {
-      onError: error => {
-        console.error('Automatic Dreaming failed:', error);
-        dreamErrors.set(input.executiveId, { executiveId: input.executiveId, scope: input.mode, error: error.message });
-      },
-      onSettled: () => { dreamJobs.delete(job); refreshEmbeddings(); },
-    });
-  }
-  function generalize(source) {
-    if (!aiReady()) return;
-    const executiveId = source.executive_id;
-    executiveQueue.enqueue(executiveId, async () => {
-      const executive = store.context({ executiveId, profileId: source.profile_id, mode: 'public' });
-      const knowledge = await generalizer({ executive, document: source, ...ai });
-      if (knowledge && store.insertGeneralKnowledge(source.id, source.content, knowledge)) {
-        queueDream({ executiveId, profileId: source.profile_id, mode: 'public' });
-      }
-    }, {
-      onError: error => {
-        console.error('General knowledge extraction failed:', error);
-        dreamErrors.set(executiveId, { executiveId, scope: 'public', error: `General knowledge extraction failed: ${error.message}` });
-      },
-    });
-  }
-  // Serialized per person and executive so later exchanges see topics saved by earlier ones.
-  const chatMemoryQueue = createKeyedQueue();
-  const chatMemoryPending = new Map();
-  const chatMemoryErrors = new Map();
-  const chatMemoryKey = input => `${input.executiveId}:${input.profileId}:${input.mode}`;
-  const chatMemoryActive = () => chatMemory && aiReady();
-  function rememberExchange(input, executive, question, answer, messageId) {
-    const key = chatMemoryKey(input);
-    const scope = { executiveId: input.executiveId, profileId: input.profileId, mode: input.mode };
-    chatMemoryPending.set(key, (chatMemoryPending.get(key) || 0) + 1);
-    chatMemoryQueue.enqueue(key, async () => {
-      const memories = await chatMemorizer({ executive, question, answer: answer.content,
-        topics: store.chatMemoryTopics(scope), ...ai });
-      store.saveChatMemories(scope, messageId, memories);
-      chatMemoryErrors.delete(key);
-    }, {
-      onError: error => {
-        console.error('Conversation memory extraction failed:', error);
-        chatMemoryErrors.set(key, `Conversation memory extraction failed: ${error.message}`);
-      },
-      onSettled: () => {
-        const pending = chatMemoryPending.get(key) - 1;
-        if (pending) chatMemoryPending.set(key, pending); else chatMemoryPending.delete(key);
-      },
-    });
-  }
-  function queueDream(input) {
-    const snapshot = store.dreamingSnapshot(input);
-    if (!snapshot.documents.length) return {
-      status: 'no-sources', executiveId: input.executiveId, scope: input.mode,
-      documents: 0, memories: 0, traits: 0, sourceMonths: 0,
-    };
-    dreamErrors.delete(input.executiveId);
-    dream(input);
-    return { status: 'queued', executiveId: input.executiveId, scope: input.mode };
-  }
+  const dreaming = createDreamingJobs({ store, ai, aiReady, concurrency: dreamConcurrency, generalizer, onSettled: refreshEmbeddings });
+  const chatMemoryJobs = createChatMemoryJobs({ store, ai, aiReady, enabled: chatMemory, memorizer: chatMemorizer });
   const app = {
     store, ai, aiReady, apiKey, model, provider, videoModel, directory, startedAt, setupOptions, chatMemory, dreamConcurrency,
-    fingerprints, fingerprinter, semanticSearch, embedding, promptCache, auth, authentication, companyWiki, locks, executiveQueue,
-    dreamJobs, dreamErrors, chatMemoryPending, chatMemoryErrors, chatMemoryKey, chatMemoryActive,
-    syncCompanyWiki, semanticQuery, queueDream, rememberVoices, rememberExchange,
+    fingerprints, fingerprinter, semanticSearch, embedding: embeddings.state, promptCache, auth, authentication, companyWiki, locks,
+    executiveQueue: dreaming.queue, dreamJobs: dreaming.jobs, dreamErrors: dreaming.errors, queueDream: dreaming.queueDream,
+    chatMemoryPending: chatMemoryJobs.pending, chatMemoryErrors: chatMemoryJobs.errors, chatMemoryKey: chatMemoryJobs.key,
+    chatMemoryActive: chatMemoryJobs.active, rememberExchange: chatMemoryJobs.remember,
+    syncCompanyWiki, semanticQuery: embeddings.query, rememberVoices,
   };
   const matchRoute = createRouter([
     ...systemRoutes(app), ...documentRoutes(app), ...recordingRoutes(app),
     ...executiveRoutes(app), ...conversationRoutes(app), ...companyRoutes(app),
   ]);
-  // Newly published sources start Dreaming; private ones also feed general-knowledge extraction.
-  function dreamAbout(ids) {
-    if (!ids.length) return [{ status: 'pending-speaker-review' }];
-    return ids.map(id => {
-      const source = store.document(id);
-      const queued = queueDream({ executiveId: source.executive_id, profileId: source.profile_id, mode: source.scope });
-      if (source.scope !== 'public') generalize(source);
-      return queued;
-    });
-  }
   async function handleApi(request, response, url, account, stream) {
     const match = matchRoute(request.method, url.pathname);
     if (!match) throw new InputError('Endpoint not found.', 404);
@@ -241,7 +114,7 @@ export function createApp({
     if (result === HANDLED) return;
     if (request.method !== 'GET' && route.refreshEmbeddings !== false) refreshEmbeddings();
     const dreamIds = route.dreamSources?.(result, input);
-    if (dreamIds) result.dreaming = dreamAbout(dreamIds);
+    if (dreamIds) result.dreaming = dreaming.dreamAbout(dreamIds);
     if (stream.started) return stream.end({ type: 'result', result });
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify(result));
@@ -301,7 +174,7 @@ export function createApp({
       response.end(JSON.stringify({ error: message }));
     }
   });
-  server.on('close', () => { embedding.closed = true; store.close(); });
+  server.on('close', () => { embeddings.close(); store.close(); });
   server.authentication = auth;
   server.refreshEmbeddings = refreshEmbeddings;
   server.companyWiki = companyWiki;

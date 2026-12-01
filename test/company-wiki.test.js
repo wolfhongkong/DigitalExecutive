@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApp } from '../server.js';
-import { crawlWebsite, parseRobots } from '../lib/company-wiki.js';
+import { crawlWebsite, parseRobots } from '../lib/website-crawler.js';
 import { createStore } from '../lib/store.js';
 import { chatMessages } from '../lib/chat.js';
 
