@@ -363,7 +363,11 @@ which may incur charges. `VIDEO_VISION_MODEL` selects the image/video model;
 otherwise the normal chat model is used. Extracted image knowledge is labeled
 AI-generated and may contain errors. Original images are retained locally and
 available from each source's original-file link. Unsupported or failed images
-are not silently saved as searchable text; failed attachments remain for retry.
+are not silently saved as searchable text. Each attachment is attempted once:
+failed files are reported and discarded rather than kept for automatic retry.
+Email text is imported even when a message contains a calendar invitation.
+Calendar parts and attachments are not indexed, like other email attachments;
+an MBOX skips calendar-only messages with no extractable text.
 
 Saving the profile or adding sources keeps the workspace open. Source previews, original
 files, deletion, and recording speaker review remain available on each source.
@@ -592,8 +596,10 @@ chats move to that person. Back up `data/` before upgrading.
 Every executive has a separate persistent Markdown file at
 `data/executives/<executive-id>/soul.md` (under `DATA_DIR` if customized).
 The app creates it for new executives and backfills existing executives on
-startup, preserving custom guidance outside the generated Dreaming section and
-leaving knowledge/chat data unchanged.
+startup. On startup, existing generated Dreaming sections are migrated into
+monthly `soul/traits/` files, preserving custom guidance in `soul.md` and leaving
+knowledge/chat data unchanged. Restart an already running server to load this
+change and perform the migration.
 
 Select an executive and click **Edit executive soul** to edit tone,
 conversational style, and boundaries. Defaults are direct, resourceful,
@@ -942,6 +948,7 @@ and context with source links and explicit user-confirmed/interpretation status.
 ```text
 data/executives/<executive-id>/
    soul.md
+   soul/traits/2026-11.md           # shared Dreaming trait observations
    memory.md                         # public index only
    memory/public/2026-11.md
    memory/enriched/<profile-id>/memory.md
@@ -985,11 +992,14 @@ speech**, separately for each assigned executive. Unreviewed archives, unknown
 speakers, visual observations, and chat history are not used (chats feed the
 separate conversation memory described below).
 
-The LLM processes all eligible text in the affected collection in bounded batches,
+The LLM processes unprocessed eligible text in the affected collection in bounded batches,
 extracting source-quoted memories and cautious observations about the executive's
 tone and character. This sends extracted public or private text to the configured
 provider and incurs API charges; document parsing itself remains local. RAG is
 context, not model training or fine-tuning.
+After a successful run, each source is marked as processed even if it yielded no
+findings. Later automatic and manual runs skip it and retain its existing findings.
+Failed runs leave their sources eligible for retry.
 
 Text batches are sent to the provider concurrently (default 4 in flight; set
 `DREAMING_CONCURRENCY` to an integer from 1 to 16 in `.env`). Each batch sees the
@@ -1011,47 +1021,68 @@ active and uncertain. Undated findings explicitly use the upload date as a
 fallback, not a known event date. Retrieval also gently favors recent evidence
 (a 180-day recency scale), while retaining relevance scoring.
 
-Tone/character observations from **all public and private collections** appear in
-one generated, marked section of the executive's `soul.md`, preserving custom
-guidance outside that section. Every persona mode and sandbox identity uses this
-same soul: personality does not change with memory visibility. Newer observations
-take precedence across collections, with shared canonical trait topics.
+Tone/character observations from **all public and private collections** are
+generated into monthly `soul/traits/` files, while `soul.md` contains core
+guidance and a generated core character description. Each successful Dreaming
+run refreshes that description using current shared traits, in a separate AI
+request that sends only trait topics, descriptions, and dates (not source quotes).
+If no traits exist, it explicitly says the evidence is insufficient. The generated
+section is replaced on subsequent runs; custom guidance outside it is preserved.
+The app combines the core and current traits for chat; every persona mode and
+sandbox identity uses the same soul. Newer observations take precedence across
+collections, with shared canonical trait topics.
 
 The LLM is instructed to distill only general personality and communication
 patterns into traits, not concrete events, names, commitments, deadlines, amounts
-or quotations. Source links and evidence quotes are not rendered into the shared
-soul; provenance stays in SQLite. Concrete actionable information remains in
+or quotations. It is instructed to represent supported positive, neutral and
+critical observations fairly, without inventing flaws, softening criticism into
+praise, or treating allegations as verified traits. Source links and evidence
+quotes are not rendered into the shared soul; provenance stays in SQLite.
+Concrete actionable information remains in
 source-scoped memory indexes and monthly files, with existing retrieval visibility
-unchanged. Traits remain model interpretations and should be reviewed in the soul
-editor; model instructions are not a guarantee against disclosure.
+unchanged. Traits and the core description remain model interpretations and
+should be reviewed in the monthly files and soul editor; model instructions are
+not a guarantee against disclosure.
 
 The soul remains bounded to 12,000 characters and is style guidance, not proof of
-personality or factual evidence. Startup consolidates existing stored traits into
-the shared soul and removes legacy scoped `soul.md` projections, without moving or
-removing memory files. Re-run Dreaming to re-distill older traits under the updated
-general-traits-only instructions.
+personality or factual evidence. Startup regenerates the monthly trait files from
+stored findings and removes legacy scoped `soul.md` projections, without moving
+or removing memory files. A core description is removed if its supporting traits
+change outside Dreaming, such as when a source is deleted; the next Dreaming run
+regenerates it when new sources are processed. Existing executives receive their
+core description when their next unprocessed source is dreamed.
 
 Uploads are saved before Dreaming. If AI configuration, output validation, or
 persistence fails, the upload remains saved and the UI explicitly reports the
 failure; the previous successful findings remain intact. There is no simulated
 Dreaming without an AI provider. **Executive memory → Dream now** processes
-existing data or retries failures for the active public/private collections.
+unprocessed data or retries failures for the active public/private collections.
 `POST /api/executives/:id/dream` accepts `{ "profileId": "...", "mode": "public|enriched|twin" }`.
 Upload/publish responses include a `dreaming` results array and failure warnings.
 Manual results report source counts, dated-file counts and extracted findings.
-An empty collection reports **no eligible sources**, not a successful AI run.
+When no unprocessed sources remain, the UI reports that explicitly, not a successful AI run.
 The **Currently Dreaming** status button sits beside **Executive memory** during
-automatic uploads, speaker publishing and manual runs. A progress bar inside the
-button shows completed text batches as a percentage, capped at 99% until saving
-finishes. Queued work uses an indeterminate bar rather than an incomplete percentage.
+automatic uploads, speaker publishing and manual runs. It shows work for the selected
+executive, including general-knowledge extraction, plus running and waiting job counts.
+A progress bar shows completed text batches for the **current run only**, capped at
+99% until saving finishes; it is not overall upload/queue progress. Extraction and
+waiting work use an indeterminate bar.
 After the first batch, estimated time remaining is calculated from completed-batch
 durations and updated once per second. Slow requests explicitly show when they
-exceed the estimate; saving and initial estimation have their own labels.
-Estimates cover current Dreaming jobs, not files still waiting to upload, and
+exceed the estimate; AI personality-summary generation, saving and initial estimation
+have separate labels and stage elapsed times.
+Estimates cover the current Dreaming run, not queued work or files still waiting to upload, and
 are approximate because AI request times vary. Other open app tabs also
 see active runs via `GET /api/dreaming`, polled once per second. Status contains
-only executive IDs, stages, batch counts and timing metadata, not source titles
-or private content.
+only job/executive IDs, job types, stages, queue positions, counts, timing metadata
+and outcomes/errors, not source titles, profile IDs or private content.
+Expand **Processing details and recent results** to see each job's ID, queue position,
+stage, elapsed time, and recent saved/skipped/failed outcomes. General-knowledge
+extraction is tracked in the same queue and explicitly explains why new knowledge
+starts a follow-up run. Already-processed sources produce a skipped result, not a
+new AI run. `GET /api/dreaming` includes `jobs`, `errors` and `recent`; the last 20
+finished jobs across executives are kept in memory until server restart. This is
+an operational activity view, not a durable audit log.
 It stays visible as **Not dreaming** when idle, or shows configuration/status
 errors when unavailable. Click this button to manually dream the selected
 executive's active public/private collections, without opening Executive memory.

@@ -13,7 +13,7 @@ export function conversationRoutes(app) {
     const sources = [...store.retrieve(input, question, semantic), ...store.reportingViews(input, question, semantic)]
       .map((source, index) => ({ ...source, label: `S${index + 1}` }));
     const { usage, ...answer } = await answerQuestion({
-      executive, soul: store.soul(executive.id, input).content,
+      executive, soul: store.effectiveSoul(executive.id, input).content,
       question, sources, history: store.history(input),
       pastMemories: app.chatMemoryActive() ? store.chatMemories(input, { activeOnly: true, limit: CHAT_MEMORY_PROMPT_LIMIT }) : [],
       company: store.companyProfile().profile, ...app.ai,

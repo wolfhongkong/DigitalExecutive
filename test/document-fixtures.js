@@ -49,12 +49,13 @@ export const emailFixture = Buffer.from([
   '--test-boundary--', '',
 ].join('\r\n'));
 
-export function msgFixture() {
+export function msgFixture(extra = {}) {
   const compound = XLSX.CFB.utils.cfb_new();
   XLSX.CFB.utils.cfb_add(compound, '__properties_version1.0', Buffer.alloc(32));
   for (const [id, value] of [
     ['0037', 'Moonstone Outlook briefing'], ['0C1A', 'Alex'],
     ['0C1F', 'alex@example.test'], ['1000', 'The moonstone Outlook budget is 17 credits.'],
+    ...Object.entries(extra),
   ]) XLSX.CFB.utils.cfb_add(compound, `__substg1.0_${id}001F`, Buffer.from(`${value}\0`, 'utf16le'));
   return XLSX.CFB.write(compound, { type: 'buffer' });
 }

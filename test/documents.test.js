@@ -193,6 +193,44 @@ test('MBOX extracts multiple messages with boundaries and unescapes body From li
   assert.match(decoded.content, /réunion Moonstone/);
 });
 
+test('email text is retained while calendar parts are ignored', async () => {
+  const invite = [
+    'From: Alex <alex@example.test>', 'Subject: Invitation: Moonstone sync', 'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="b"', '',
+    '--b', 'Content-Type: text/plain; charset=utf-8', '', 'Please review the Moonstone agenda.',
+    '--b', 'Content-Type: text/calendar; method=REQUEST; charset=utf-8',
+    'Content-Disposition: attachment; filename="invite.ics"', '',
+    'BEGIN:VCALENDAR', 'METHOD:REQUEST', 'BEGIN:VEVENT', 'SUMMARY:CALENDAR_SECRET', 'END:VEVENT', 'END:VCALENDAR',
+    '--b--', '',
+  ].join('\r\n');
+  const result = await extractDocument(Buffer.from(invite), '.eml');
+  assert.match(result.content, /Please review the Moonstone agenda/);
+  assert.doesNotMatch(result.content, /CALENDAR_SECRET|BEGIN:VCALENDAR/);
+  const htmlInvite = invite.replace('Content-Type: text/plain; charset=utf-8', 'Content-Type: text/html; charset=utf-8')
+    .replace('Please review the Moonstone agenda.', '<p>Please review the <b>Moonstone</b> agenda.</p>');
+  const htmlResult = await extractDocument(Buffer.from(htmlInvite), '.eml');
+  assert.match(htmlResult.content, /Please review the Moonstone agenda/);
+  assert.doesNotMatch(htmlResult.content, /CALENDAR_SECRET|BEGIN:VCALENDAR/);
+  const calendarOnly = [
+    'From: Alex <alex@example.test>', 'Subject: Calendar only',
+    'Content-Type: text/calendar; method=REQUEST', '',
+    'BEGIN:VCALENDAR', 'SUMMARY:CALENDAR_SECRET', 'END:VCALENDAR',
+  ].join('\r\n');
+  await assert.rejects(extractDocument(Buffer.from(calendarOnly), '.eml'), /no extractable text body/i);
+  const mbox = `From alex@example.test Tue Nov 3 10:00:00 2026\n${invite.replace(/\r/g, '')}\n` +
+    `From alex@example.test Tue Nov 3 11:00:00 2026\n${calendarOnly.replace(/\r/g, '')}\n` +
+    'From alex@example.test Tue Nov 3 12:00:00 2026\nFrom: Alex <alex@example.test>\nSubject: Notes\nContent-Type: text/plain\n\nMoonstone notes\n';
+  const mailbox = await extractDocument(Buffer.from(mbox), '.mbox');
+  assert.match(mailbox.content, /Please review the Moonstone agenda/);
+  assert.match(mailbox.content, /Moonstone notes/);
+  assert.doesNotMatch(mailbox.content, /CALENDAR_SECRET|BEGIN:VCALENDAR/);
+  assert.match(mailbox.warnings.join(' '), /1 email\(s\) without extractable text/);
+  await assert.rejects(extractDocument(Buffer.from(`From alex@example.test Tue Nov 3 11:00:00 2026\n${calendarOnly}`), '.mbox'),
+    /no extractable email text/i);
+  const outlook = await extractDocument(msgFixture({ '001A': 'IPM.Schedule.Meeting.Request' }), '.msg');
+  assert.match(outlook.content, /moonstone Outlook budget/);
+});
+
 test('text, HTML, CSV, TSV and RTF are extracted without executing embedded scripts', async () => {
   const text = await extractDocument(Buffer.from('Moonstone résumé'), '.txt');
   assert.equal(text.content, 'Moonstone résumé');

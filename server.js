@@ -93,6 +93,7 @@ export function createApp({
     store, ai, aiReady, apiKey, model, provider, videoModel, directory, startedAt, setupOptions, chatMemory, dreamConcurrency,
     fingerprints, fingerprinter, semanticSearch, embedding: embeddings.state, promptCache, auth, authentication, companyWiki, locks,
     executiveQueue: dreaming.queue, dreamJobs: dreaming.jobs, dreamErrors: dreaming.errors, queueDream: dreaming.queueDream,
+    dreamingStatus: dreaming.status,
     chatMemoryPending: chatMemoryJobs.pending, chatMemoryErrors: chatMemoryJobs.errors, chatMemoryKey: chatMemoryJobs.key,
     chatMemoryActive: chatMemoryJobs.active, rememberExchange: chatMemoryJobs.remember,
     syncCompanyWiki, semanticQuery: embeddings.query, rememberVoices,

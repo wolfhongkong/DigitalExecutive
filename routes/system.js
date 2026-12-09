@@ -47,7 +47,7 @@ export function systemRoutes(app) {
 
   return [
     { method: 'GET', path: '/api/state', handler: ({ account }) => state(account) },
-    { method: 'GET', path: '/api/dreaming', handler: () => ({ jobs: [...app.dreamJobs], errors: [...app.dreamErrors.values()] }) },
+    { method: 'GET', path: '/api/dreaming', handler: () => app.dreamingStatus() },
     { method: 'GET', path: '/api/setup', access: 'admin', handler: setup },
     { method: 'POST', path: '/api/setup', access: 'admin', refreshEmbeddings: false, handler: setup },
     { method: 'POST', path: '/api/profiles', access: 'admin', handler: ({ input }) => store.addProfile(input.name) },

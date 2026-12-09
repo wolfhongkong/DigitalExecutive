@@ -12,7 +12,7 @@ export function openUploadEditor() {
   $('#upload-editor').scrollIntoView({ block: 'nearest' });
   $('#document-content').focus();
 }
-export function renderSelectedFiles(failed = false) {
+export function renderSelectedFiles() {
   for (const url of attachmentPreviewUrls) URL.revokeObjectURL(url);
   attachmentPreviewUrls = [];
   $('#selected-files').replaceChildren(...app.selectedFiles.map(file => {
@@ -25,7 +25,7 @@ export function renderSelectedFiles(failed = false) {
       preview.alt = file.name;
       item.append(preview);
     }
-    item.append(node('span', '', `${file.name} (${(file.size / 1024).toFixed(1)} KB)${failed ? ' - not imported' : ''}`));
+    item.append(node('span', '', `${file.name} (${(file.size / 1024).toFixed(1)} KB)`));
     const remove = node('button', 'tool-button');
     remove.type = 'button';
     remove.title = `Remove ${file.name}`;
@@ -266,12 +266,12 @@ export function initUpload() {
         for (const [index, file] of files.entries()) {
           const video = isMediaFile(file);
           const image = isImageFile(file);
+          const detail = node('li', '', `${file.name}: processing...`);
+          $('#upload-details').append(detail);
           $('#analysis-progress').hidden = !video;
           $('#analysis-progress-bar').removeAttribute('value');
           $('#analysis-progress-label').textContent = `${file.name}: uploading recording...`;
           $('#upload-status').textContent = `${index + 1}/${files.length}: ${file.name} - ${video ? 'uploading and analyzing recording; this may take several minutes' : image ? 'extracting image text and description with AI' : 'extracting document text and Dreaming'}... Keep this page open.`;
-          const detail = node('li', '', `${file.name}: processing...`);
-          $('#upload-details').append(detail);
           try {
             const query = new URLSearchParams({
               executiveId: input.executiveId, profileId: input.profileId,
@@ -310,19 +310,17 @@ export function initUpload() {
         }
         message = `${files.length - failures.length} of ${files.length} files saved.`;
         if (files.some(isMediaFile)) message += ' Recordings await speaker review before RAG indexing. Use Identify speakers in the library to reopen a review.';
-        if (failures.length) {
-          app.selectedFiles = failures;
-          renderParticipantEditors();
-          renderSelectedFiles(true);
-          $('#upload-result').textContent = message;
-          $('#upload-result').hidden = false;
-          await refresh();
-          throw new Error(`${failures.length} file(s) failed. See the per-file errors below. Retry imports only the failed files; successful files will not be duplicated.`);
-        }
+        // Failed files are discarded after one attempt so they are never processed again automatically.
         app.selectedFiles = [];
         renderParticipantEditors();
         renderSelectedFiles();
         updateUploadState();
+        if (failures.length) {
+          $('#upload-result').textContent = message;
+          $('#upload-result').hidden = false;
+          await refresh();
+          throw new Error(`${failures.length} file(s) failed and were discarded. See the per-file errors below; fix a file before adding it again.`);
+        }
         $('#upload-result').textContent = message;
         $('#upload-result').hidden = false;
       }

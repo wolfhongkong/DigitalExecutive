@@ -109,6 +109,12 @@
         <button id="open-memory" type="button"><i data-lucide="brain"></i>Executive memory</button>
         <button id="dreaming-indicator" class="dreaming-indicator" type="button" aria-live="polite"><span class="dreaming-heading"><span id="dreaming-label">Dreaming status</span> <span id="dreaming-percent"></span></span><progress id="dreaming-progress" max="100" value="0" aria-label="Dreaming progress"></progress><span id="dreaming-indicator-text">Connecting to Dreaming status...</span></button>
       </div>
+      <details id="dreaming-details">
+        <summary>Processing details and recent results</summary>
+        <p>Private sources first build memory, then extract reusable general knowledge. New general knowledge queues another Dreaming run. Jobs run one at a time per executive; text batches within a run may run in parallel. The percentage covers only the current run, not the whole queue.</p>
+        <p id="dreaming-activity">Connecting to processing activity...</p>
+        <p class="hint">Shows the last 20 results across executives since server start. Source titles and private content are not included. Files still uploading are not yet in this queue.</p>
+      </details>
     </section>
     </section>
     <section class="executive-knowledge" aria-label="Executive knowledge">
@@ -163,7 +169,7 @@
       <label for="soul-content">soul.md (Markdown)</label>
       <textarea id="soul-content" rows="18" maxlength="12000" required></textarea>
       <button id="save-soul" class="primary" type="submit">Save executive soul</button>
-      <p class="hint">One shared soul applies to everyone. Dreaming draws general tone and character traits from public and private evidence and regenerates its marked section. Concrete facts and actionable details stay in scoped memory files.</p>
+      <p class="hint">One shared soul applies to everyone. Dreaming regenerates the marked core character description from public and private traits. Edit guidance outside that generated section; dated observations are stored separately. Concrete facts stay in scoped memory files.</p>
     </form>
   </dialog>
   <dialog id="setup-dialog" aria-labelledby="setup-title">

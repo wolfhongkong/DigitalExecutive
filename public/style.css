@@ -7,6 +7,7 @@
 #analysis-progress-bar{width:100%;height:18px;accent-color:#2c523b}
 .memory-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}.memory-actions #open-memory{margin-top:0}.dreaming-indicator,.dreaming-indicator:disabled{display:flex;flex-direction:column;gap:4px;width:min(360px,100%);max-width:100%;border-color:#719578;background:#eaf1e8;color:#244c3a;text-align:left;font-size:11px;opacity:1}.dreaming-indicator:disabled{cursor:wait}.dreaming-indicator[hidden]{display:none}.dreaming-heading{display:flex;justify-content:space-between;width:100%;font-size:12px;font-weight:600}#dreaming-progress{display:block;width:100%;height:8px;accent-color:#2c523b}#dreaming-indicator-text{overflow-wrap:anywhere;width:100%}
 .speaker-sample{display:block;width:100%;margin:10px 0}.speaker-sample[hidden]{display:none}
+#dreaming-details{margin-top:8px}#dreaming-activity{max-height:320px}
 #open-soul{margin-top:12px}#soul-content{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
 #delete-executive{color:#9e3b25;border-color:#dcb4a8}
 .executive-actions{align-items:center;margin-top:20px}#executive-submit{margin-top:0}
