@@ -1,0 +1,42 @@
+# Tells the deployment repository that main moved, so it pins the new commit
+# and builds the image right away.
+# Needs these Actions variables: DEPLOY_GITHUB_HOST (e.g. github.example.com),
+# DEPLOY_OWNER, DEPLOY_REPO, DEPLOY_APP_ID; and the secret
+# DEPLOY_APP_PRIVATE_KEY of the GitHub App installed on the deployment repository.
+name: Notify deploy repo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: notify-deploy
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Get installation token for the deployment repository
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          github-api-url: https://${{ vars.DEPLOY_GITHUB_HOST }}/api/v3
+          owner: ${{ vars.DEPLOY_OWNER }}
+          repositories: ${{ vars.DEPLOY_REPO }}
+
+      - name: Trigger upstream sync in the deployment repository
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          API: https://${{ vars.DEPLOY_GITHUB_HOST }}/api/v3/repos/${{ vars.DEPLOY_OWNER }}/${{ vars.DEPLOY_REPO }}/dispatches
+        run: |
+          curl --silent --show-error --fail --max-time 30 -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$API" \
+            -d "{\"event_type\":\"upstream-push\",\"client_payload\":{\"sha\":\"${GITHUB_SHA}\"}}"
